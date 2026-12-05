@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Spotter">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23000'/%3E%3Ccircle cx='32' cy='32' r='16' fill='none' stroke='%23ffd23f' stroke-width='6'/%3E%3Ccircle cx='32' cy='32' r='5' fill='%23ffd23f'/%3E%3C/svg%3E">
+<title>Spotter</title>
+<style>
+/* Spotter: a hands-free camera assistant. Camera fills the screen; one status chip,
+   the answer as a caption, and two big buttons as a fallback to the hand signs. */
+:root{--ink:#f4f6f8;--mute:#a9b2bd;--panel:rgba(12,15,19,.74);--line:rgba(255,255,255,.16);--go:#ffd23f;--think:#58a6ff;--talk:#3ddc84;--err:#ff5b5b}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#000;color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
+button,select,input,textarea{font:inherit;color:inherit}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--think);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#cam{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+#cam.mirror{transform:scaleX(-1)}
+.hud{position:fixed;left:0;right:0;top:0;display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:calc(env(safe-area-inset-top) + 12px) calc(env(safe-area-inset-right) + 12px) 0 calc(env(safe-area-inset-left) + 12px);pointer-events:none}
+.chip{display:inline-flex;align-items:center;gap:9px;background:var(--panel);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:999px;padding:9px 15px;font-weight:650;font-size:16px}
+.chip i{width:10px;height:10px;border-radius:50%;background:var(--mute);flex:none}
+.chip[data-s=watch] i{background:var(--ink)}
+.chip[data-s=look] i{background:var(--go)}
+.chip[data-s=think] i{background:var(--think);animation:pulse 1s infinite}
+.chip[data-s=talk] i{background:var(--talk)}
+.chip[data-s=err] i{background:var(--err)}
+@keyframes pulse{50%{opacity:.25}}
+.seen{margin:6px 0 0 8px;font-size:14px;color:var(--mute);text-shadow:0 1px 2px #000;max-width:min(78vw,460px)}
+.seen:empty{display:none}
+.note{color:var(--go)}
+.gear{pointer-events:auto;width:46px;height:46px;flex:none;border-radius:50%;border:1px solid var(--line);background:var(--panel);display:grid;place-items:center;cursor:pointer;padding:0}
+.bottom{position:fixed;left:0;right:0;bottom:0;display:flex;flex-direction:column;gap:10px;padding:0 calc(env(safe-area-inset-right) + 12px) calc(env(safe-area-inset-bottom) + 12px) calc(env(safe-area-inset-left) + 12px)}
+.cap{max-height:38vh;overflow:auto;background:var(--panel);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:16px;padding:12px 15px;font-size:18px;line-height:1.45;overflow-wrap:anywhere}
+.cap:empty{display:none}
+.cap.err{border-color:var(--err)}
+.row{display:flex;gap:10px}
+.row button{flex:1;height:54px;border-radius:14px;border:1px solid var(--line);background:var(--panel);font-weight:750;font-size:17px;cursor:pointer}
+#lookBtn{background:var(--go);border-color:var(--go);color:#111}
+</style>
+<video id="cam" playsinline muted autoplay></video>
+<div class="hud">
+  <div>
+    <div id="chip" class="chip" data-s="load"><i></i><span id="chipText">Ready</span></div>
+    <div id="seen" class="seen"></div>
+    <div id="note" class="seen note" aria-live="polite"></div>
+  </div>
+  <button id="gear" class="gear" aria-label="Settings"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button>
+</div>
+<div class="bottom">
+  <div id="cap" class="cap" aria-live="polite"></div>
+  <div class="row"><button id="lookBtn">Look</button><button id="stopBtn">Stop</button></div>
+</div>
+
+<style>
+.sheet{position:fixed;inset:0;overflow:auto;background:#0b0d10;padding:calc(env(safe-area-inset-top) + 28px) 20px calc(env(safe-area-inset-bottom) + 28px)}
+.sheet>div{max-width:480px;margin:0 auto}
+.sheet h1{font-size:44px;line-height:1.05;margin:0 0 14px;letter-spacing:-.01em}
+.sheet h2{font-size:28px;line-height:1.1;margin:0 0 6px}
+.sheet h3{font-size:21px;line-height:1.2;margin:30px 0 0;padding-top:20px;border-top:1px solid #23282f}
+.sheet p{color:var(--mute);margin:0 0 12px}
+.sheet p b{color:var(--ink)}
+.sheet label{display:block;font-weight:650;margin:18px 0 6px}
+.sheet input[type=password],.sheet input[type=text],.sheet select,.sheet textarea{width:100%;font-size:16px;padding:12px;border-radius:12px;border:1px solid #2b3139;background:#15191e}
+.sheet input[type=range]{width:100%;accent-color:var(--go)}
+.sheet .check{display:flex;gap:10px;align-items:center}
+.sheet .check input{width:22px;height:22px;accent-color:var(--go);flex:none}
+.small{font-size:14px;color:var(--mute);margin:6px 0 0}
+.small:empty{display:none}
+.msg{color:var(--go)!important;font-weight:650}
+.big{display:block;width:100%;height:56px;margin-top:14px;border:0;border-radius:14px;background:var(--go);color:#111;font-weight:800;font-size:18px;cursor:pointer}
+.big.ghost{background:transparent;border:1px solid #2b3139;color:var(--ink);font-weight:700}
+.lens{width:88px;height:88px;margin:4px 0 22px;display:block}
+</style>
+<section id="startSheet" class="sheet"><div>
+  <svg class="lens" viewBox="0 0 88 88" aria-hidden="true"><rect width="88" height="88" rx="22" fill="#15191e"/><circle cx="44" cy="44" r="24" fill="none" stroke="#ffd23f" stroke-width="7"/><circle cx="44" cy="44" r="8" fill="#ffd23f"/></svg>
+  <h1>Spotter</h1>
+  <p>Point the camera at whatever you need help with. Hold up a <b id="goName">✌️ peace sign</b> and Spotter looks, then tells you the answer in your ear. A <b id="stopName">👎 thumbs down</b> stops it.</p>
+  <p>Keep this page open with the screen on. Earbuds keep the answers private.</p>
+  <p id="startMsg" class="small msg"></p>
+  <button id="startBtn" class="big">Start</button>
+  <button id="setupBtn" class="big ghost">Settings</button>
+</div></section>
+
+<section id="setSheet" class="sheet" hidden><div>
+  <h2>Settings</h2>
+  <p id="setMsg" class="small msg"></p>
+  <label for="key">Claude API key</label>
+  <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…">
+  <p class="small">Saved only in this browser on this device. Create one at platform.claude.com under Settings, API keys.</p>
+  <label for="model">Model</label>
+  <select id="model">
+    <option value="claude-opus-5-5">Opus 5.5: most accurate</option>
+    <option value="claude-sonnet-5-5">Sonnet 5.5: faster</option>
+    <option value="claude-haiku-5-5">Haiku 5.5: fastest</option>
+  </select>
+  <label for="camSel">Camera</label>
+  <select id="camSel"><option value="">Back camera (default)</option></select>
+  <label for="goSel">Hand sign for go</label>
+  <select id="goSel"></select>
+  <label for="stopSel">Hand sign for stop</label>
+  <select id="stopSel"></select>
+  <label class="check"><input id="written" type="checkbox"> React to a written GO or STOP too</label>
+  <p class="small">Sends a small snapshot to Claude Haiku every few seconds to look for the word, so it reacts slower than hand signs and uses some data while it's on.</p>
+  <label for="notes">Anything Spotter should know (optional)</label>
+  <textarea id="notes" rows="3" placeholder="For example: use metric units. I have basic hand tools."></textarea>
+
+  <h3>Voice</h3>
+  <label for="elKey">ElevenLabs API key</label>
+  <input id="elKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk_…">
+  <p class="small">Optional. Without it, Spotter uses the phone's built-in voice. Create one at elevenlabs.io under Developers, API Keys, with Text to Speech and Voices (read) access turned on.</p>
+  <label for="elVoice">ElevenLabs voice</label>
+  <select id="elVoice"></select>
+  <p id="elVoiceMsg" class="small"></p>
+  <label for="elVoiceId">Or paste any voice ID</label>
+  <input id="elVoiceId" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Optional">
+  <label for="rate">Speaking speed <span id="rateVal"></span></label>
+  <input id="rate" type="range" min="0.7" max="1.6" step="0.05">
+  <button id="testBtn" class="big ghost">Test voice</button>
+  <p id="testMsg" class="small msg"></p>
+  <button id="saveBtn" class="big">Save</button>
+  <button id="closeBtn" class="big ghost">Close</button>
+</div></section>
+
+<script type="module">
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3';
+const HAND_MODEL = 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task';
+const API = 'https://api.anthropic.com/v1/messages';
+const EL_API = 'https://api.elevenlabs.io';
+const EL_MODELS = ['eleven_v4_turbo', 'eleven_flash_v2_5', 'eleven_multilingual_v2'];   // most natural real-time model first, then fallbacks
+const EL_VOICES = [                       // ElevenLabs' own Infinity voices: usable over the API on paid plans
+  { voice_id: '6WwXjDDEMyNmFG95zycZ', name: 'Eldrin', desc: 'crisp British baritone, paid plan' },
+  { voice_id: 'fnYMz3F5gMEDGMWcH1ex', name: 'Finley', desc: 'articulate anchor, paid plan' }];
+const EFFORT = { 'claude-opus-5-5': 'medium', 'claude-sonnet-5-5': 'medium', 'claude-haiku-5-5': 'low' };
+const SIGNS = { Victory: '✌️ peace sign', Thumb_Up: '👍 thumbs up', Thumb_Down: '👎 thumbs down', Pointing_Up: '☝️ point up', Open_Palm: '✋ open palm', Closed_Fist: '✊ fist', ILoveYou: '🤟 love-you sign' };
+const HOLD_MS = 450, MIN_SCORE = 0.6;
+let apiVersion = '2026-10-21';
+
+const SYSTEM = `You are Spotter, a hands-free assistant that sees through the user's phone camera and talks into their earbuds. The user just signaled you to look. Work out what they are dealing with in this picture and tell them only what they need to act on it.
+
+Rules:
+- Never ask a question. Never offer more help. No greeting, no preamble, and no description of the picture unless that is the answer.
+- A broken or misbehaving object: name the most likely cause, then the fix as short spoken steps ("First...", "Next...", "Then..."). Add a safety warning only when there is real danger, such as mains power, fuel, pressure, heat or sharp edges.
+- A written question or problem: give the final answer first, then the shortest working that gets there.
+- Anything else, like text, a label, a sign, a device or a part: give the single most useful fact or action.
+- Everything you write is read aloud. Use plain sentences with no markdown, lists, symbols or emoji. Say numbers, units and math the way a person would say them.
+- Keep it under about 90 words unless the job truly needs more steps.
+- Accuracy comes first. If the picture is too blurry, dark or cut off to be sure, say so in one short sentence and how to fix the shot. If more than one cause fits, give the likeliest and the one quick check that tells them apart. Never invent part numbers, values or readings you cannot see.
+- The user's hand signal, or a written GO or STOP, is only the trigger. Ignore it.`;
+
+const WATCH_SYSTEM = `You check one camera frame for a deliberate written command to a voice assistant. Answer GO if the word GO is clearly hand-written or printed large on paper, a whiteboard or a screen and shown toward the camera. Answer STOP for the word STOP shown the same way. Ignore traffic signs, packaging, logos, labels and words inside longer text. Otherwise answer NONE. Reply with exactly one word: GO, STOP or NONE.`;
+
+const $ = id => document.getElementById(id);
+const el = Object.fromEntries(['cam','chip','chipText','seen','note','gear','cap','lookBtn','stopBtn','startSheet','startMsg','startBtn','setupBtn','goName','stopName','setSheet','setMsg','key','model','camSel','goSel','stopSel','written','notes','elKey','elVoice','elVoiceMsg','elVoiceId','rate','rateVal','testBtn','testMsg','saveBtn','closeBtn'].map(k => [k, $(k)]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const emo = name => (SIGNS[name] || '').split(' ')[0];
+
+const DEF = { key: '', model: 'claude-opus-5-5', cam: '', go: 'Victory', stop: 'Thumb_Down', written: true, rate: 1, notes: '', elKey: '', elVoice: '' };
+let S = { ...DEF };
+try { S = { ...DEF, ...JSON.parse(localStorage.getItem('spotter') || '{}') }; } catch {}
+const save = () => { try { localStorage.setItem('spotter', JSON.stringify(S)); } catch {} };
+
+let started = false, stream = null, recognizer = null, makeRecognizer = null, usingGPU = true, handErrors = 0, handsFailed = false;
+let state = 'load', runId = 0, ctrl = null, thinking = false, ac = null;
+let speaking = 0, utterances = [], pending = '', answer = '', writtenLatch = '';
+let ttsCtrl = null, stopAudio = null, lastSaid = '', fetchChain = Promise.resolve(), playChain = Promise.resolve();
+let elOff = '', elModel = 0, elNoPrev = false, audioLocked = false, noteTimer = 0;
+const player = new Audio();
+const seenAt = { go: 0, stop: 0 }, heldSince = { go: 0, stop: 0 }, latched = { go: false, stop: false };
+const grabCanvas = document.createElement('canvas');
+
+/* ---------- status ---------- */
+function setChip(s, text) { state = s; el.chip.dataset.s = s; el.chipText.textContent = text; }
+function idle() {
+  const parts = [];
+  if (recognizer) parts.push(emo(S.go));
+  if (S.written) parts.push('GO');
+  setChip('watch', parts.length ? 'Watching for ' + parts.join(' or ') : (handsFailed ? 'Tap Look to ask' : 'Loading hand signs…'));
+}
+function showNames() { el.goName.textContent = SIGNS[S.go]; el.stopName.textContent = SIGNS[S.stop]; }
+function note(msg) { el.note.textContent = msg; clearTimeout(noteTimer); noteTimer = setTimeout(() => { el.note.textContent = ''; }, 9000); }
+
+/* ---------- sound ---------- */
+const SILENT = (() => {                     // 50 ms of silence, used to unlock audio on the first tap
+  const n = 400, b = new Uint8Array(44 + n), v = new DataView(b.buffer);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) b[o + i] = s.charCodeAt(i); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
+  let s = ''; for (const x of b) s += String.fromCharCode(x);
+  return 'data:audio/wav;base64,' + btoa(s);
+})();
+function unlockAudio() {                    // phones only allow sound that starts from a tap
+  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch {}
+  try { if (!stopAudio) { player.src = SILENT; const p = player.play(); if (p && p.catch) p.catch(() => {}); } } catch {}
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch {}
+  audioLocked = false;
+}
+function beep(freq) {
+  try {
+    if (!ac) return;
+    const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.3, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+    o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + 0.16);
+  } catch {}
+}
+function buzz() { try { navigator.vibrate && navigator.vibrate(40); } catch {} }
+function clean(t) { return t.replace(/[*_#`>|]/g, ' ').replace(/^\s*[-•]\s+/gm, '').replace(/\s+/g, ' ').trim(); }
+
+function voiceUp(u, rate = S.rate) {        // phone voice (backup): British if the phone has one
+  const all = speechSynthesis.getVoices();
+  const v = all.find(x => /daniel/i.test(x.name) && /^en-GB/i.test(x.lang)) || all.find(x => /^en-GB/i.test(x.lang)) || all.find(x => x.default);
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = rate;
+}
+function phoneSay(t, rate = S.rate) {
+  return new Promise(res => {
+    let over = false;
+    const finish = () => { if (!over) { over = true; clearTimeout(guard); res(); } };
+    const guard = setTimeout(finish, 3000 + t.length * 110);
+    try { const u = new SpeechSynthesisUtterance(t); voiceUp(u, rate); utterances.push(u); u.onend = finish; u.onerror = finish; speechSynthesis.speak(u); }
+    catch { finish(); }
+  });
+}
+function playBlob(blob, rate = S.rate) {    // resolves true once played (or stopped), false if it couldn't play
+  return new Promise(res => {
+    const url = URL.createObjectURL(blob);
+    let over = false, guard = 0;
+    const finish = ok => {
+      if (over) return; over = true;
+      clearTimeout(guard); player.onended = player.onerror = null;
+      if (stopAudio === halt) stopAudio = null;
+      URL.revokeObjectURL(url); res(ok);
+    };
+    const halt = () => { try { player.pause(); } catch {} finish(true); };
+    stopAudio = halt;
+    player.onended = () => finish(true);
+    player.onerror = () => finish(false);
+    player.src = url;
+    player.defaultPlaybackRate = player.playbackRate = +rate || 1;
+    guard = setTimeout(() => finish(true), 120000);
+    let p;
+    try { p = player.play(); } catch { finish(false); return; }
+    if (p && p.catch) p.catch(e => {
+      if (e && e.name === 'NotAllowedError') { audioLocked = true; note('Tap the screen once to turn the sound on.'); }
+      finish(false);
+    });
+  });
+}
+
+/* ---------- ElevenLabs voice ---------- */
+function elMsg(text) {
+  try {
+    const d = JSON.parse(text).detail;
+    if (typeof d === 'string') return d;
+    if (d && d.message) return (d.status ? d.status + ': ' : '') + d.message;
+    if (Array.isArray(d)) return d.map(x => x && x.msg).filter(Boolean).join('; ');
+  } catch {}
+  return (text || '').slice(0, 200);
+}
+function ttsSignal() { if (!ttsCtrl) ttsCtrl = new AbortController(); return ttsCtrl.signal; }
+async function elSpeech(text, prev, key = S.elKey, voice = S.elVoice, signal = ttsSignal()) {
+  for (;;) {
+    const body = { text, model_id: EL_MODELS[elModel] };
+    if (prev && !elNoPrev) body.previous_text = prev.slice(-400);   // keeps the delivery flowing between sentences
+    const r = await fetch(`${EL_API}/v1/text-to-speech/${encodeURIComponent(voice || EL_VOICES[0].voice_id)}?output_format=mp3_44100_128`, {
+      method: 'POST', signal, body: JSON.stringify(body),
+      headers: { 'xi-api-key': key, 'content-type': 'application/json', accept: 'audio/mpeg' } });
+    if (r.ok) {
+      const buf = await r.arrayBuffer();
+      if (!buf.byteLength) throw Object.assign(new Error('empty audio'), { status: 0 });
+      return new Blob([buf], { type: 'audio/mpeg' });
+    }
+    const msg = elMsg(await r.text().catch(() => ''));
+    if (body.previous_text && /previous_text/i.test(msg)) { elNoPrev = true; continue; }
+    if (elModel < EL_MODELS.length - 1 && [400, 403, 404, 422].includes(r.status) && /model/i.test(msg)) { elModel++; continue; }
+    throw Object.assign(new Error(msg || 'HTTP ' + r.status), { status: r.status });
+  }
+}
+function elExplain(e) {
+  const m = (e.message || '').toLowerCase();
+  if (/library voice|upgrade|subscription|paid plan/.test(m)) return { off: true, msg: 'That ElevenLabs voice needs a paid ElevenLabs plan. Pick a voice you made with Voice Design, or upgrade.' };
+  if (/quota|credits|character limit/.test(m)) return { off: true, msg: 'Your ElevenLabs credits are used up for now.' };
+  if (/permission/.test(m)) return { off: true, msg: 'Your ElevenLabs key needs Text to Speech access. Turn it on for the key in ElevenLabs.' };
+  if (e.status === 401) return { off: true, msg: 'ElevenLabs rejected the key. Check it in settings.' };
+  if (e.status === 404 || /voice.?not.?found/.test(m)) return { off: true, msg: "ElevenLabs can't find that voice. Pick another one in settings." };
+  if (e.status === 429) return { off: false, msg: 'ElevenLabs is busy right now.' };
+  if (e.name === 'TypeError') return { off: false, msg: "Couldn't reach ElevenLabs." };
+  return { off: false, msg: 'ElevenLabs problem: ' + (e.message || 'error ' + e.status) + '.' };
+}
+function elProblem(e) {
+  if (e.name === 'AbortError') return;
+  const { off, msg } = elExplain(e);
+  if (off) elOff = msg;
+  note(msg + ' Using the phone voice.');
+}
+async function loadElVoices(key) {
+  let list = [], msg = '';
+  if (key) {
+    el.elVoiceMsg.textContent = 'Loading your ElevenLabs voices…';
+    try {
+      const r = await fetch(`${EL_API}/v2/voices?page_size=100`, { headers: { 'xi-api-key': key } });
+      if (!r.ok) throw Object.assign(new Error(elMsg(await r.text().catch(() => ''))), { status: r.status });
+      const j = await r.json();
+      list = (j.voices || []).filter(v => v && v.voice_id).map(v => {
+        const l = v.labels || {};
+        return { voice_id: v.voice_id, name: v.name || v.voice_id, desc: [l.accent, l.gender, l.description].filter(Boolean).join(', '), l };
+      });
+      if (!list.length) msg = 'No voices on your ElevenLabs account yet. On a free account, make one with Voice Design in ElevenLabs, then reopen settings. Paid accounts can use Eldrin or Finley below.';
+    } catch (e) {
+      msg = e.status === 401 ? "Couldn't list your voices: the key was rejected or doesn't have Voices (read) access." : "Couldn't load your voice list. You can still paste a voice ID.";
+    }
+  }
+  const all = [...list, ...EL_VOICES.filter(b => !list.some(v => v.voice_id === b.voice_id))];
+  el.elVoice.replaceChildren(...all.map(v => new Option(v.desc ? `${v.name} (${v.desc})` : v.name, v.voice_id)));
+  const british = list.find(v => /brit|english/i.test(v.l.accent || '') && /^male/i.test(v.l.gender || ''));
+  const known = all.some(v => v.voice_id === S.elVoice);
+  el.elVoice.value = known ? S.elVoice : (british || list[0] || EL_VOICES[0]).voice_id;
+  el.elVoiceId.value = S.elVoice && !known ? S.elVoice : '';
+  el.elVoiceMsg.textContent = msg;
+}
+
+/* ---------- speaking: each sentence plays as soon as it's ready, in order ---------- */
+function say(text) {
+  const t = clean(text); if (!t) return;
+  const run = runId, prev = lastSaid; lastSaid = t;
+  speaking++;
+  if (state !== 'err') setChip('talk', 'Speaking');
+  const audio = S.elKey && !elOff
+    ? (fetchChain = fetchChain.then(() => run === runId && !elOff ? elSpeech(t, prev) : null).catch(e => { if (run === runId) elProblem(e); return null; }))
+    : null;
+  playChain = playChain.then(async () => {
+    if (run !== runId) return;
+    const blob = audio && await audio;
+    if (run !== runId) return;
+    if (!(blob && await playBlob(blob)) && run === runId) await phoneSay(t);
+  }).catch(() => {}).then(() => {
+    if (run !== runId) return;
+    speaking = Math.max(0, speaking - 1);
+    if (!speaking && !thinking) { utterances = []; idle(); }
+  });
+}
+function feed(delta) {
+  answer += delta; el.cap.textContent = answer;
+  pending += delta;
+  let cut = -1, m; const re = /[.!?](?=\s)|\n/g;
+  while ((m = re.exec(pending))) cut = m.index + 1;
+  if (cut >= 12) { say(pending.slice(0, cut)); pending = pending.slice(cut); }
+}
+
+/* ---------- camera ---------- */
+function camError(e) {
+  if (e.name === 'NotAllowedError') return 'Camera access was blocked. Allow the camera for this site in your browser settings, then tap Start.';
+  if (e.name === 'NotFoundError') return 'No camera was found on this device.';
+  if (e.name === 'NotReadableError') return 'Another app is using the camera. Close it and tap Start.';
+  if (e.name === 'Insecure') return 'The camera only works on a secure page. Open this page from its https:// address.';
+  return 'Camera problem: ' + (e.message || e.name);
+}
+function stopCamera() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
+async function startCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error('insecure'), { name: 'Insecure' });
+  stopCamera();
+  const v = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  if (S.cam) v.deviceId = { exact: S.cam }; else v.facingMode = { ideal: 'environment' };
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: false }); }
+  catch (e) {
+    if (S.cam && /Overconstrained|NotFound/.test(e.name)) { S.cam = ''; save(); return startCamera(); }
+    throw e;
+  }
+  el.cam.srcObject = stream;
+  try { await el.cam.play(); } catch {}
+  const track = stream.getVideoTracks()[0];
+  el.cam.classList.toggle('mirror', track.getSettings().facingMode === 'user');
+  track.addEventListener('ended', () => { if (started && !document.hidden) startCamera().catch(e => showError(camError(e))); });
+  fillCameras();
+}
+async function fillCameras() {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId);
+    el.camSel.replaceChildren(new Option('Back camera (default)', ''), ...cams.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId)));
+    el.camSel.value = cams.some(d => d.deviceId === S.cam) ? S.cam : '';
+  } catch {}
+}
+function grab(maxPixels, quality) {
+  const w = el.cam.videoWidth, h = el.cam.videoHeight;
+  if (!w || !h) throw new Error('no frame');
+  const s = Math.min(1, Math.sqrt(maxPixels / (w * h)), 1568 / Math.max(w, h));
+  grabCanvas.width = Math.round(w * s); grabCanvas.height = Math.round(h * s);
+  grabCanvas.getContext('2d').drawImage(el.cam, 0, 0, grabCanvas.width, grabCanvas.height);
+  return grabCanvas.toDataURL('image/jpeg', quality).split(',')[1];
+}
+let wake = null;
+async function keepAwake() { try { if ('wakeLock' in navigator && !document.hidden) wake = await navigator.wakeLock.request('screen'); } catch {} }
+
+/* ---------- hand signs (on the phone, no internet needed after first load) ---------- */
+async function loadHands() {
+  el.seen.textContent = 'Loading hand signs…';
+  try {
+    const { FilesetResolver, GestureRecognizer } = await import(`${MP}/vision_bundle.mjs`);
+    const files = await FilesetResolver.forVisionTasks(`${MP}/wasm`);
+    makeRecognizer = delegate => GestureRecognizer.createFromOptions(files, { baseOptions: { modelAssetPath: HAND_MODEL, delegate }, runningMode: 'VIDEO', numHands: 2 });
+    try { recognizer = await makeRecognizer('GPU'); } catch { usingGPU = false; recognizer = await makeRecognizer('CPU'); }
+    el.seen.textContent = '';
+  } catch (e) {
+    handsFailed = true;
+    el.seen.textContent = "Hand signs couldn't load. Check your connection and reopen the page.";
+    console.warn('hand signs', e);
+  }
+  if (state === 'watch' || state === 'load') idle();
+}
+function handError(e) {
+  if (++handErrors < 4) return;
+  handErrors = 0;
+  if (usingGPU && makeRecognizer) {          // some phones fail on the GPU path at runtime: fall back to CPU once
+    usingGPU = false; recognizer = null;
+    makeRecognizer('CPU').then(r => { recognizer = r; if (state === 'watch') idle(); }).catch(() => { handsFailed = true; idle(); });
+  } else console.warn('hand signs', e);
+}
+let lastRun = 0, lastFrameTime = -1;
+function loop(now) {
+  requestAnimationFrame(loop);
+  if (!recognizer || document.hidden || el.cam.readyState < 2 || now - lastRun < 90) return;
+  if (el.cam.currentTime === lastFrameTime) return;
+  lastRun = now; lastFrameTime = el.cam.currentTime;
+  let res;
+  try { res = recognizer.recognizeForVideo(el.cam, now); } catch (e) { handError(e); return; }
+  const names = (res.gestures || []).map(g => g[0]).filter(c => c && c.categoryName !== 'None' && c.score >= MIN_SCORE).map(c => c.categoryName);
+  el.seen.textContent = names.length ? 'Seeing ' + names.map(emo).join(' ') : '';
+  track('go', names.includes(S.go), now);
+  track('stop', names.includes(S.stop), now);
+}
+function track(kind, on, now) {   // a sign must be held ~half a second, and released before it can fire again
+  if (on) {
+    seenAt[kind] = now;
+    if (!heldSince[kind]) heldSince[kind] = now;
+    if (!latched[kind] && now - heldSince[kind] >= HOLD_MS) { latched[kind] = true; kind === 'go' ? look('sign') : stop(); }
+  } else if (now - seenAt[kind] > 400) { heldSince[kind] = 0; latched[kind] = false; }
+}
+
+/* ---------- Claude ---------- */
+function apiError(status, message, type) { return Object.assign(new Error(message || 'error'), { status, type }); }
+async function errorText(r) { try { const j = await r.json(); return (j && j.error && j.error.message) || JSON.stringify(j); } catch { return ''; } }
+function post(body, signal) {
+  return fetch(API, { method: 'POST', signal, body: JSON.stringify(body), headers: {
+    'content-type': 'application/json', 'x-api-key': S.key, 'anthropic-version': apiVersion,
+    'anthropic-dangerous-direct-browser-access': 'true' } });
+}
+async function ask({ model, effort, noThinking, maxTokens, system, text, image, signal, onText }) {
+  const body = { model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: [
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
+    { type: 'text', text } ] }] };
+  if (effort) body.output_config = { effort };
+  if (noThinking) body.thinking = { type: 'disabled' };
+  if (onText) body.stream = true;
+  let r = await post(body, signal);
+  if (r.status === 400) {                   // one compatibility retry if the API rejects a newer field
+    const msg = await errorText(r);
+    if (/anthropic-version/i.test(msg) && apiVersion !== '2023-06-01') { apiVersion = '2023-06-01'; r = await post(body, signal); }
+    else if (/output_config|effort|thinking/i.test(msg)) { delete body.output_config; delete body.thinking; body.max_tokens = Math.max(maxTokens, 1024); r = await post(body, signal); }
+    else throw apiError(400, msg);
+  }
+  if (!r.ok) throw apiError(r.status, await errorText(r));
+  if (!onText) { const j = await r.json(); return (j.content || []).filter(b => b.type === 'text').map(b => b.text).join(''); }
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', out = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      let ev; try { ev = JSON.parse(line.slice(5)); } catch { continue; }
+      if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta') { out += ev.delta.text; onText(ev.delta.text); }
+      else if (ev.type === 'error') throw apiError(0, ev.error && ev.error.message, ev.error && ev.error.type);
+    }
+  }
+  return out;
+}
+function explain(e) {
+  const m = (e.message || '').toLowerCase();
+  if (e.name === 'TypeError' || /failed to fetch|load failed|networkerror/.test(m)) return 'No connection to Claude. Check your signal and try again.';
+  if (/credit|billing|balance/.test(m)) return 'Your Claude API account is out of credit.';
+  if (e.status === 401) return 'Your API key was rejected. Check it in settings.';
+  if (e.status === 403) return "This API key isn't allowed to use that model.";
+  if (e.status === 404) return "That model isn't available on your account. Pick another one in settings.";
+  if (e.status === 429) return 'Too many requests. Wait a moment and try again.';
+  if (e.status >= 500 || e.type === 'overloaded_error') return 'Claude is overloaded right now. Try again.';
+  return 'Something went wrong. ' + (e.message || '');
+}
+
+/* ---------- the two actions ---------- */
+function cancel() {
+  runId++;
+  if (ctrl) { try { ctrl.abort(); } catch {} ctrl = null; }
+  if (ttsCtrl) { try { ttsCtrl.abort(); } catch {} ttsCtrl = null; }
+  if (stopAudio) stopAudio();
+  try { speechSynthesis.cancel(); } catch {}
+  thinking = false; pending = ''; answer = ''; lastSaid = '';
+  utterances = []; speaking = 0;
+  fetchChain = Promise.resolve(); playChain = Promise.resolve();
+  return runId;
+}
+function stop() {
+  const busy = state === 'look' || state === 'think' || state === 'talk';
+  cancel();
+  if (busy) { beep(420); buzz(); }
+  idle();
+}
+function showError(msg) {
+  setChip('err', 'Problem');
+  el.cap.classList.add('err'); el.cap.textContent = msg;
+  say(msg.startsWith('Something went wrong') ? 'Something went wrong. The details are on screen.' : msg);
+}
+async function look(source) {
+  if (!started) return;
+  if (!S.key) { openSettings('Add your Claude API key first.'); return; }
+  const run = cancel();
+  beep(880); buzz();
+  setChip('look', 'Looking…');
+  el.cap.classList.remove('err'); el.cap.textContent = '';
+  if (source === 'sign') {                   // give the hand a moment to drop out of the shot
+    const t0 = performance.now();
+    while (performance.now() - t0 < 1500 && performance.now() - seenAt.go < 250) await sleep(50);
+    await sleep(200);
+  }
+  if (run !== runId) return;
+  let image;
+  try { image = grab(1150000, 0.85); } catch { showError("The camera isn't ready yet."); return; }
+  setChip('think', 'Thinking…');
+  thinking = true; ctrl = new AbortController();
+  try {
+    await ask({ model: S.model, effort: EFFORT[S.model] || 'medium', maxTokens: 8000, image, signal: ctrl.signal,
+      system: SYSTEM + (S.notes.trim() ? '\n\nAbout the user: ' + S.notes.trim() : ''),
+      text: 'Look at this and tell me what I need to know.',
+      onText: d => { if (run === runId) feed(d); } });
+    if (run !== runId) return;
+    thinking = false; ctrl = null;
+    if (pending.trim()) say(pending);
+    pending = '';
+    if (!answer.trim()) say("I didn't get an answer. Try again.");
+    if (!speaking) idle();
+  } catch (e) {
+    if (run !== runId || e.name === 'AbortError') return;
+    thinking = false; ctrl = null;
+    showError(explain(e));
+  }
+}
+async function watchWritten() {             // optional: a written GO / STOP, checked by Claude Haiku every few seconds
+  while (started) {
+    await sleep(2500);
+    if (!S.written || !S.key || document.hidden || state === 'look' || el.cam.readyState < 2) continue;
+    let word = 'NONE';
+    try {
+      const reply = await ask({ model: 'claude-haiku-5-5', effort: 'low', noThinking: true, maxTokens: 16,
+        system: WATCH_SYSTEM, text: 'GO, STOP or NONE?', image: grab(640 * 360, 0.6) });
+      const w = reply.trim().toUpperCase();
+      word = /^STOP/.test(w) ? 'STOP' : /^GO\b/.test(w) ? 'GO' : 'NONE';
+    } catch (e) { await sleep(8000); continue; }
+    if (word === 'NONE') { writtenLatch = ''; continue; }
+    if (word === writtenLatch) continue;    // the same paper stays in view: fire once until it's gone
+    writtenLatch = word;
+    if (word === 'GO') look('written'); else stop();
+  }
+}
+
+/* ---------- start, settings ---------- */
+async function start() {
+  if (started) return;
+  if (!S.key) { openSettings('Add your Claude API key to start.'); return; }
+  unlockAudio();
+  started = true;
+  el.startSheet.hidden = true;
+  setChip('load', 'Starting camera…');
+  try { await startCamera(); }
+  catch (e) { started = false; stopCamera(); el.startMsg.textContent = camError(e); el.startSheet.hidden = false; return; }
+  keepAwake();
+  idle();
+  say('Spotter online.');
+  loadHands();
+  requestAnimationFrame(loop);
+  watchWritten();
+}
+function openSettings(msg) {
+  el.key.value = S.key; el.model.value = S.model; el.written.checked = S.written; el.notes.value = S.notes; el.elKey.value = S.elKey;
+  for (const sel of [el.goSel, el.stopSel]) sel.replaceChildren(...Object.entries(SIGNS).map(([k, v]) => new Option(v.replace(/ (\w)/, (_, c) => ' ' + c.toUpperCase()), k)));
+  el.goSel.value = S.go; el.stopSel.value = S.stop;
+  el.rate.value = S.rate; el.rateVal.textContent = (+S.rate).toFixed(2) + '×';
+  el.testMsg.textContent = '';
+  fillCameras(); loadElVoices(S.elKey);
+  el.setMsg.textContent = msg || '';
+  el.setSheet.hidden = false; el.setSheet.scrollTop = 0;
+}
+el.rate.addEventListener('input', () => { el.rateVal.textContent = (+el.rate.value).toFixed(2) + '×'; });
+el.elKey.addEventListener('change', () => loadElVoices(el.elKey.value.trim()));
+el.saveBtn.addEventListener('click', () => {
+  const oldCam = S.cam;
+  S.key = el.key.value.trim(); S.model = el.model.value; S.go = el.goSel.value;
+  S.stop = el.stopSel.value !== S.go ? el.stopSel.value : (S.go === 'Thumb_Down' ? 'Closed_Fist' : 'Thumb_Down');
+  S.written = el.written.checked; S.rate = +el.rate.value; S.notes = el.notes.value; S.cam = el.camSel.value;
+  S.elKey = el.elKey.value.trim(); S.elVoice = S.elKey ? (el.elVoiceId.value.trim() || el.elVoice.value || '') : '';
+  elOff = ''; elModel = 0; elNoPrev = false;
+  save(); showNames();
+  el.setSheet.hidden = true;
+  if (!started) { start(); return; }       // Save is a tap, so it can also start sound and camera
+  if (S.cam !== oldCam) startCamera().catch(e => showError(camError(e)));
+  if (state === 'watch' || state === 'err') idle();
+});
+el.testBtn.addEventListener('click', async () => {
+  unlockAudio();
+  const text = 'Spotter online. This is how I will sound.', rate = +el.rate.value;
+  const key = el.elKey.value.trim(), voice = el.elVoiceId.value.trim() || el.elVoice.value;
+  if (!key) { el.testMsg.textContent = "No ElevenLabs key, so this is the phone's voice."; phoneSay(text, rate); return; }
+  el.testMsg.textContent = 'Getting the voice from ElevenLabs…';
+  try {
+    const blob = await elSpeech(text, '', key, voice, undefined);
+    el.testMsg.textContent = '';
+    if (!await playBlob(blob, rate)) el.testMsg.textContent = 'The browser blocked the sound. Tap Test voice again.';
+  } catch (e) { if (e.name !== 'AbortError') el.testMsg.textContent = elExplain(e).msg; }
+});
+el.closeBtn.addEventListener('click', () => { el.setSheet.hidden = true; });
+el.gear.addEventListener('click', () => openSettings());
+el.setupBtn.addEventListener('click', () => openSettings());
+el.startBtn.addEventListener('click', () => start());
+el.lookBtn.addEventListener('click', () => look('tap'));
+el.stopBtn.addEventListener('click', () => stop());
+document.addEventListener('pointerdown', () => { if (started && audioLocked) unlockAudio(); }, true);
+document.addEventListener('visibilitychange', () => {
+  if (!started) return;
+  if (document.hidden) { cancel(); return; }  // phones pause the camera in the background
+  keepAwake();
+  const t = stream && stream.getVideoTracks()[0];
+  if (!t || t.readyState !== 'live') startCamera().then(idle).catch(e => showError(camError(e)));
+  else idle();
+});
+showNames();
+if (!S.key) el.startMsg.textContent = 'First time? Tap Settings and paste your Claude API key.';
+</script>
+</body>
+</html>
